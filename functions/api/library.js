@@ -19,7 +19,8 @@ export async function onRequest(context) {
         if (series) {
             // The series sheet starts on row 2. B:F is descriptive only.
             url.searchParams.set('range', 'B2:F');
-            url.searchParams.set('headers', '0');
+            // Row 2 is the header of B2:F, not data. Keep its labels even when years are numeric.
+            url.searchParams.set('headers', '1');
         }
         const res = await fetch(url.href, { signal: AbortSignal.timeout(10000) });
         if (!res.ok) throw new Error("Fallo en la conexión con el origen de datos.");

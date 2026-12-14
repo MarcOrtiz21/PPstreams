@@ -42,12 +42,19 @@ test('library selects only descriptive Series columns and never caches failures'
     const url = new URL(address);
     assert.equal(url.searchParams.get('sheet'), 'Listado Series');
     assert.equal(url.searchParams.get('range'), 'B2:F');
-    return online ? new Response(sample) : new Response('', { status: 503 });
+    assert.equal(url.searchParams.get('headers'), '1');
+    const range = ['"Título","Año","Género","Calidad","Idioma"',
+      '"La estación","2026","Drama","1080p","ES"',
+      '"La estación","2026","Misterio","4K","CA"'].join('\r\n');
+    return online ? new Response(range) : new Response('', { status: 503 });
   });
   const call = () => onRequest({ request: new Request('https://ppstreams.test/api/library?type=series'), waitUntil() {} });
   const ok = await call();
   assert.equal(ok.status, 200);
-  assert.doesNotMatch(await ok.text(), /DO_NOT_PUBLISH/);
+  const records = await ok.json();
+  assert.equal(records.length, 2);
+  assert.deepEqual(records[0], {title:'La estación', year:'2026', genre:'Drama', quality:'1080p', language:'ES'});
+  assert.equal(groupSeries(records).length, 1);
   online = false;
   const fail = await call();
   assert.equal(fail.status, 503);
