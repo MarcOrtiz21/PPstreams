@@ -14,6 +14,6 @@ export default defineConfig({
   webServer: {
     command: 'node tests/support/serve-build.js',
     url: 'http://127.0.0.1:8788',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
 });

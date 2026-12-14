@@ -1,3 +1,4 @@
+import { seriesText } from '../lib/seriesText';
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, Home, Film, Tv, Radio, Globe, ChevronRight, X } from 'lucide-react';
@@ -45,19 +46,17 @@ export default function Navbar({ appLang, setAppLang }) {
       navigate("/inicio");
   };
 
-  const handleSearchSubmit = (value) => {
-      setLocalQuery(value);
-      if (value) {
-          navigate(`/inicio?q=${encodeURIComponent(value)}`);
-      } else {
-          navigate(`/inicio`);
-      }
+  const searchLabel = location.pathname === '/series' ? seriesText[appLang].search : t.buscar;
+  const handleSearchSubmit = value => {
+    setLocalQuery(value);
+    const next = new URLSearchParams(searchParams);
+    next.delete('v');
+    next.delete('limit');
+    if (value) next.set('q', value); else next.delete('q');
+    navigate({ pathname: location.pathname, search: next.toString() }, { replace: Boolean(currentQuery) });
   };
 
-  const clearSearch = () => {
-      setLocalQuery("");
-      navigate(`/inicio`);
-  };
+  const clearSearch = () => handleSearchSubmit('');
 
   const toggleMobileSearch = () => {
       if (isMobileSearchOpen) {
@@ -69,7 +68,7 @@ export default function Navbar({ appLang, setAppLang }) {
   };
 
   const isActive = (path) => location.pathname.includes(path);
-  const showSearch = isActive('/inicio') || isActive('/pelis');
+  const showSearch = isActive('/inicio') || isActive('/pelis') || isActive('/series');
 
   return (
     <nav className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 w-full ${isScrolled || isMobileSearchOpen ? 'bg-[#141414]/95 backdrop-blur-md shadow-lg' : 'bg-gradient-to-b from-black/90 via-black/50 to-transparent'}`}>
@@ -77,10 +76,10 @@ export default function Navbar({ appLang, setAppLang }) {
         
         <div className="flex items-center justify-between w-full">
            <div className="flex items-center gap-6">
-              <div onClick={handleLogoClick} className="flex items-center gap-1 text-[#e5a00d] font-black text-2xl md:text-3xl tracking-tighter shrink-0 cursor-pointer group">
+              <button type="button" onClick={handleLogoClick} className="flex items-center gap-1 text-[#e5a00d] font-black text-2xl md:text-3xl tracking-tighter shrink-0 cursor-pointer group">
                 <ChevronRight size={28} className="-mr-2 md:-mr-3 group-hover:translate-x-1 transition-transform" />
                 <span>ElPepe<span className="text-white font-light">Streams</span></span>
-              </div>
+              </button>
               
               <div className="hidden lg:flex items-center gap-4 text-sm font-bold tracking-wide">
                  <Link to="/inicio" className={`flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors ${isActive('/inicio') ? 'text-[#e5a00d] bg-white/5' : 'text-gray-400 hover:text-white hover:bg-white/5'}`}><Home size={16} /> {t.inicio}</Link>
@@ -94,22 +93,22 @@ export default function Navbar({ appLang, setAppLang }) {
               {showSearch && (
                   <div className="hidden lg:block relative group w-64">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-[#e5a00d] transition-colors" size={16} />
-                    <input type="text" placeholder={t.buscar} value={localQuery} onChange={(e) => handleSearchSubmit(e.target.value)} className="bg-neutral-900/60 border border-white/10 rounded-full py-2 pl-9 pr-4 w-full focus:outline-none focus:border-[#e5a00d] focus:bg-black transition-all text-sm backdrop-blur-sm" />
+                    <input type="text" aria-label={searchLabel} placeholder={searchLabel} value={localQuery} onChange={(e) => handleSearchSubmit(e.target.value)} className="bg-neutral-900/60 border border-white/10 rounded-full py-2 pl-9 pr-4 w-full focus:outline-none focus:border-[#e5a00d] focus:bg-black transition-all text-sm backdrop-blur-sm" />
                   </div>
               )}
 
               {showSearch && (
                   <div className="lg:hidden">
-                      <div className={`p-2 rounded-full border border-white/10 cursor-pointer transition-all flex items-center justify-center ${isMobileSearchOpen ? 'bg-[#e5a00d] text-black border-[#e5a00d]' : 'bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white'}`} onClick={toggleMobileSearch}>
+                      <button type="button" aria-label={searchLabel} aria-expanded={isMobileSearchOpen} className={`p-2 rounded-full border border-white/10 cursor-pointer transition-all flex items-center justify-center ${isMobileSearchOpen ? 'bg-[#e5a00d] text-black border-[#e5a00d]' : 'bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white'}`} onClick={toggleMobileSearch}>
                           <Search size={18} />
-                      </div>
+                      </button>
                   </div>
               )}
               
               <div className="relative group shrink-0" ref={langMenuRef}>
-                 <div className={`bg-white/5 hover:bg-white/10 p-2 rounded-full border border-white/10 cursor-pointer transition-all flex items-center justify-center ${isLangMenuOpen ? 'bg-white/10 ring-1 ring-white/20' : ''}`} onClick={() => setIsLangMenuOpen(!isLangMenuOpen)}>
+                 <button type="button" aria-label={t.idiomas} aria-expanded={isLangMenuOpen} className={`bg-white/5 hover:bg-white/10 p-2 rounded-full border border-white/10 cursor-pointer transition-all flex items-center justify-center ${isLangMenuOpen ? 'bg-white/10 ring-1 ring-white/20' : ''}`} onClick={() => setIsLangMenuOpen(!isLangMenuOpen)}>
                     <Globe size={18} className="text-gray-300 group-hover:text-white transition-colors" />
-                 </div>
+                 </button>
                  
                  {isLangMenuOpen && (
                     <div className="absolute right-0 mt-3 w-40 bg-[#141414] border border-white/10 rounded-xl shadow-2xl py-1.5 z-50 animate-in fade-in slide-in-from-top-2 duration-200">
@@ -130,9 +129,9 @@ export default function Navbar({ appLang, setAppLang }) {
                <div className="w-full animate-in fade-in slide-in-from-right-4 duration-300 mb-2">
                   <div className="relative w-full">
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
-                      <input autoFocus type="text" placeholder={t.buscar} value={localQuery} onChange={(e) => handleSearchSubmit(e.target.value)} className="bg-[#1a1a1c] border border-white/20 rounded-full py-2 pl-9 pr-10 w-full focus:outline-none focus:border-[#e5a00d] text-sm text-white shadow-2xl" />
+                      <input autoFocus type="text" aria-label={searchLabel} placeholder={searchLabel} value={localQuery} onChange={(e) => handleSearchSubmit(e.target.value)} className="bg-[#1a1a1c] border border-white/20 rounded-full py-2 pl-9 pr-10 w-full focus:outline-none focus:border-[#e5a00d] text-sm text-white shadow-2xl" />
                       {localQuery && (
-                          <button onClick={clearSearch} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"><X size={16} /></button>
+                          <button type="button" aria-label={t.limpiar} onClick={clearSearch} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"><X size={16} /></button>
                       )}
                   </div>
                </div>

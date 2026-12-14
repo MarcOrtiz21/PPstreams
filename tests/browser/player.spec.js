@@ -435,3 +435,192 @@ test('a full local cache does not hide the catalogue, and search does not refetc
   expect(sheetRequests).toBe(1);
   expect(errors).toEqual([]);
 });
+
+test('the first HLS manifest respects a temporary Retry-After before requesting a fresh list', async ({ page }) => {
+  const errors = await fixtures(page, { premium: false, desktopHls: true });
+  const calls = [];
+  await page.route('https://ppstreams.test/api/stream/*/index.m3u8', async route => {
+    calls.push(Date.now());
+    if (calls.length === 1) return route.fulfill({ status: 503, headers: { 'Retry-After': '2' }, json: { error: 'Esperar.' } });
+    return route.fulfill({ status: 502, json: { error: 'Fallo permanente de prueba.' } });
+  });
+  await page.goto('https://ppstreams.test/directos');
+  await expect(page.getByRole('status')).toContainText('Reconectando en 2 s.');
+  await expect(page.getByRole('alert')).toContainText('Fallo permanente de prueba.');
+  expect(calls).toHaveLength(2);
+  expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(1900);
+  expect(errors).toEqual([]);
+});
+
+test('native temporary failure recovers automatically; a denial does not retry', async ({ page }) => {
+  const errors = await fixtures(page, { premium: false });
+  let calls = 0;
+  await page.route('https://ppstreams.test/api/stream/*/index.m3u8', async route => {
+    calls++;
+    if (calls === 1) return route.fulfill({ status: 503, headers: { 'Retry-After': '1' }, json: { error: 'Esperar.' } });
+    if (calls === 2) return route.fallback();
+    return route.fulfill({ status: 403, json: { error: 'Rol no disponible.' } });
+  });
+  await page.goto('https://ppstreams.test/directos');
+  await expect(page.getByRole('button', { name: /Enviar a TV/ })).toBeVisible();
+  expect(calls).toBe(2);
+  await page.locator('select').selectOption({ index: 1 });
+  await expect(page.getByRole('alert')).toContainText('Rol no disponible.');
+  await expect(page.getByRole('link', { name: 'Verificar Rol de Discord' })).toBeVisible();
+  expect(calls).toBe(3);
+  expect(errors).toEqual([]);
+});
+
+test('Android paints discontinuous buffer ranges and unlocks when leaving fullscreen', async ({ page }, testInfo) => {
+  const errors = await fixtures(page);
+  await page.addInitScript(agent => {
+    Object.defineProperty(navigator, 'userAgent', { value: agent });
+    Object.defineProperty(window, 'MediaSource', { value: undefined });
+    Object.defineProperty(window, 'ManagedMediaSource', { value: undefined });
+    window.rotations = [];
+    Object.defineProperty(screen, 'orientation', { value: {
+      lock: async value => window.rotations.push(value), unlock: () => window.rotations.push('unlock'),
+    } });
+    const ranges = a => ({ length: a.length, start: i => a[i][0], end: i => a[i][1] });
+    Object.defineProperties(HTMLMediaElement.prototype, {
+      currentTime: { get: () => 110, set() {} },
+      seekable: { get: () => ranges([[100, 140]]) },
+      buffered: { get: () => ranges([[105, 112], [120, 132]]) },
+    });
+  }, androidAgent);
+  await page.goto('https://ppstreams.test/directos');
+  const spans = page.locator('.stream-live-buffer span');
+  await expect(page.locator('.stream-live-buffer')).toBeVisible();
+  await page.locator('.stream-player').screenshot({ path: testInfo.outputPath('android-buffer.png') });
+  await expect(spans).toHaveCount(2);
+  expect(await spans.evaluateAll(nodes => nodes.map(n => [n.style.left, n.style.width]))).toEqual([['12.5%', '17.5%'], ['50%', '30%']]);
+  await page.evaluate(async () => {
+    let current = document.querySelector('.stream-player');
+    Object.defineProperty(document, 'fullscreenElement', { get: () => current, configurable: true });
+    document.dispatchEvent(new Event('fullscreenchange'));
+    await Promise.resolve();
+    current = null;
+    document.dispatchEvent(new Event('fullscreenchange'));
+  });
+  expect(await page.evaluate(() => window.rotations)).toEqual(['landscape', 'unlock']);
+  expect(errors).toEqual([]);
+});
+
+test('Series has its own searchable catalogue, keyboard details and no media actions', async ({ page }) => {
+  const errors = await fixtures(page);
+  let rows = 0;
+  let movies = 0;
+  page.on('request', request => { if (request.url().includes('docs.google.com') || request.url().includes('/api/tmdb')) movies++; });
+  await page.route('https://ppstreams.test/api/library?type=series', route => {
+    rows++;
+    return route.fulfill({ json: [
+      { title: 'Estación de prueba', year: '2022', genre: 'Drama', quality: 'HD', language: 'ES' },
+      { title: 'Estación de prueba', year: '2022', genre: 'Drama', quality: '4K', language: 'CA' },
+      { title: 'Otra serie', year: '2023', genre: 'Comedia', quality: 'HD', language: 'GL' },
+    ] });
+  });
+  await page.goto('https://ppstreams.test/series');
+  const first = page.getByRole('button', { name: /Estación de prueba/ });
+  await expect(first).toHaveCount(1);
+  await first.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: /Otra serie/ })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('HD · 4K');
+  await expect(dialog).toContainText('ES · CA');
+  await expect(dialog.locator('a,video')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(first).toBeFocused();
+  await page.getByPlaceholder('Buscar series...').first().fill('estacion');
+  await expect(page.getByRole('button', { name: /Otra serie/ })).toHaveCount(0);
+  expect(new URL(page.url()).pathname).toBe('/series');
+  expect(rows).toBe(1);
+  expect(movies).toBe(0);
+  await page.route('https://ppstreams.test/api/library?type=series', route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('Última copia disponible');
+  await expect(first).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('mobile Series distinguishes an empty tab from an unavailable one and offers retry', async ({ page }) => {
+  const errors = await fixtures(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route('https://ppstreams.test/api/library?type=series', route => route.fulfill({ status: 503 }));
+  await page.goto('https://ppstreams.test/series');
+  await expect(page.getByRole('alert')).toContainText('No se pudo actualizar');
+  await page.route('https://ppstreams.test/api/library?type=series', route => route.fulfill({ json: [] }));
+  await page.getByRole('button', { name: 'Reintentar' }).click();
+  await expect(page.getByRole('status')).toContainText('Todavía no hay series');
+  await page.getByRole('button', { name: 'Buscar series...' }).click();
+  await expect(page.getByPlaceholder('Buscar series...').last()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a failed SDK can be retried without reloading the player', async ({ page }) => {
+  const errors = await fixtures(page, { sdk: 'delayed' });
+  await page.goto('https://ppstreams.test/directos');
+  await expect(page.getByRole('button', { name: 'Buscando TV…' })).toBeDisabled();
+  await page.locator('.stream-player').hover();
+  await page.evaluate(() => window.__onGCastApiAvailable(false));
+  const retry = page.getByRole('button', { name: 'Volver a buscar TV' });
+  await expect(retry).toBeEnabled();
+  await page.evaluate(() => window.__installCast());
+  await retry.click();
+  await page.getByRole('button', { name: /Enviar a TV/ }).click();
+  await expect.poll(() => page.evaluate(() => window.__castMetrics.loads.length)).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test('Películas remains navigable before metadata arrives, including keyboard details and Escape', async ({ page }) => {
+  const errors = await fixtures(page);
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  await page.route('https://ppstreams.test/api/tmdb*', async route => {
+    await waiting;
+    await route.fulfill({ json: { genres: ['Drama'], rating: '8.0' } });
+  });
+  await page.goto('https://ppstreams.test/pelis');
+  const card = page.locator('[data-card]').first();
+  try {
+    await expect(card).toContainText('Película de prueba');
+    await card.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('v')).toMatch(/^movie-/);
+    await page.keyboard.press('Escape');
+    await expect(card).toBeFocused();
+  } finally { release(); }
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('changing one movie does not fetch metadata for unchanged rows', async ({ page }) => {
+  const errors = await fixtures(page);
+  let queries = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/tmdb') queries++; });
+  let extra = '';
+  await page.route('https://docs.google.com/**', route => route.fulfill({
+    contentType: 'text/csv', body: 'Título,Año,Idioma,Calidad,Género\nIsla,2025,ES,HD,Drama' + extra,
+  }));
+  await page.goto('https://ppstreams.test/pelis');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('plex_library_full_cache_es'))?.complete)).toBe(true);
+  expect(queries).toBe(1);
+  extra = '\nPuerto,2024,ES,HD,Drama';
+  await page.reload();
+  await expect(page.locator('[data-card]')).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('plex_library_full_cache_es'))?.items?.length)).toBe(2);
+  expect(queries).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+test('missing route chunk leaves a recoverable fallback and the navigation intact', async ({ page }) => {
+  await fixtures(page);
+  await page.route('https://ppstreams.test/assets/Series-*.js', route => route.abort());
+  await page.goto('https://ppstreams.test/series');
+  await expect(page.getByRole('button', { name: 'Recargar página' })).toBeVisible();
+  await page.getByRole('link', { name: 'Volver a Inicio' }).click();
+  await expect(page.getByRole('heading', { name: 'Película de prueba' }).first()).toBeVisible();
+});

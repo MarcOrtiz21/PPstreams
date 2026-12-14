@@ -28,6 +28,20 @@ function remainingTime(video, window, position) {
   return null;
 }
 
+export function bufferedSpans(buffered, window) {
+  const spans = [];
+  if (!window) return spans;
+  const length = window.end - window.start;
+  for (let i = 0; i < buffered.length; i++) {
+    const start = Math.max(buffered.start(i), window.start);
+    const end = Math.min(buffered.end(i), window.end);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      spans.push([100 * (start - window.start) / length, 100 * (end - start) / length]);
+    }
+  }
+  return spans;
+}
+
 export function addLiveTimeline(controls, video, signal) {
   const progress = document.createElement('div');
   progress.className = 'plyr__controls__item plyr__progress__container';
@@ -44,7 +58,23 @@ export function addLiveTimeline(controls, video, signal) {
   time.className = 'plyr__controls__item plyr__time plyr__time--current';
   time.setAttribute('role', 'timer');
   time.setAttribute('aria-label', 'Tiempo restante del tramo disponible');
-  track.append(slider);
+  const buffer = document.createElement('div');
+  buffer.className = 'stream-live-buffer';
+  buffer.setAttribute('aria-hidden', 'true');
+  track.append(buffer, slider);
+  let previousSpans = '';
+  const drawBuffer = window => {
+    const spans = bufferedSpans(video.buffered, window);
+    const key = JSON.stringify(spans);
+    if (key === previousSpans) return;
+    previousSpans = key;
+    buffer.replaceChildren(...spans.map(([left, width]) => {
+      const segment = document.createElement('span');
+      segment.style.left = left + '%';
+      segment.style.width = width + '%';
+      return segment;
+    }));
+  };
   progress.append(track);
   const mute = controls.querySelector(':scope > .plyr__volume, :scope > [data-plyr="mute"]');
   controls.insertBefore(progress, mute);
@@ -59,6 +89,7 @@ export function addLiveTimeline(controls, video, signal) {
   const sync = () => {
     const window = seekableWindow(video);
     const position = video.currentTime;
+    drawBuffer(window);
     slider.disabled = !window;
     if (editing && window) return;
     if (!window) editing = false;
@@ -97,6 +128,7 @@ export function addLiveTimeline(controls, video, signal) {
   }
   video.addEventListener('emptied', () => {
     editing = false;
+    drawBuffer(null);
     slider.disabled = true;
     slider.value = 0;
     show(0, null);

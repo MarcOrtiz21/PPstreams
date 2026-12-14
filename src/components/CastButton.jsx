@@ -15,6 +15,7 @@ export default function CastButton({ channel, mode, quality, onConnected, onSess
   const [context, setContext] = useState(null);
   const [castState, setCastState] = useState('INITIALIZING');
   const [busy, setBusy] = useState(false);
+  const [sdkAttempt, setSdkAttempt] = useState(0);
   const [error, setError] = useState('');
   const hintId = useId();
   const lastLoad = useRef(null);
@@ -36,7 +37,7 @@ export default function CastButton({ channel, mode, quality, onConnected, onSess
       if (active) { setCastState('UNAVAILABLE'); setError(err.message); }
     });
     return () => { active = false; detach(); };
-  }, []);
+  }, [sdkAttempt]);
 
   useEffect(() => {
     if (!context) return;
@@ -129,7 +130,14 @@ export default function CastButton({ channel, mode, quality, onConnected, onSess
 
   const connected = castState === 'CONNECTED';
   const handleClick = async () => {
-    if (!context) return;
+    if (!context) {
+      if (castState === 'UNAVAILABLE') {
+        setError('');
+        setCastState('INITIALIZING');
+        setSdkAttempt(value => value + 1);
+      }
+      return;
+    }
     setError('');
     try {
       const session = context.getCurrentSession();
@@ -145,19 +153,20 @@ export default function CastButton({ channel, mode, quality, onConnected, onSess
     }
   };
   const initializing = castState === 'INITIALIZING' || castState === 'CONNECTING';
-  const label = connected ? 'Desconectar TV' : initializing ? 'Buscando TV…' : (t.enviar_tv || 'Enviar a TV');
+  const unavailable = castState === 'UNAVAILABLE';
+  const label = unavailable ? 'Volver a buscar TV' : connected ? 'Desconectar TV' : initializing ? 'Buscando TV…' : (t.enviar_tv || 'Enviar a TV');
   const noDevices = castState === 'NO_DEVICES_AVAILABLE';
   const hint = error || (busy ? 'Cargando en TV…' : noDevices
     ? 'No se detecta ninguna TV. Comprueba la misma red Wi-Fi y los permisos de red local.'
     : label);
   return (
     <>
-      <button type="button" onClick={handleClick} disabled={!context || initializing || busy}
+      <button type="button" onClick={handleClick} disabled={(!context && !unavailable) || initializing || busy}
         aria-label={label} aria-describedby={hint === label ? undefined : hintId} aria-pressed={connected} aria-busy={busy}
         className={`plyr__control stream-cast__button${noDevices ? ' stream-cast__button--no-devices' : ''}`}>
         <Cast aria-hidden="true" />
       </button>
-      <span id={hintId} role="tooltip" className="stream-cast__hint">{hint}</span>
+      <span id={hintId} role={error ? 'status' : 'tooltip'} className={'stream-cast__hint' + (error ? ' stream-cast__hint--error' : '')}>{hint}</span>
     </>
   );
 }

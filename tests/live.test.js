@@ -70,6 +70,7 @@ function fixture(t) {
       if (url.pathname === '/v3/users') return Response.json([{ id: 'fixture-video-user' }]);
       if (url.pathname === '/v3/streams/password') {
         assert.equal(JSON.parse(options.body).password, env.ANGELTHUMP_PASSWORD);
+        if (state.checkResponse) return state.checkResponse();
         return Response.json({}, { headers: { 'Set-Cookie': 'server-only-stream-session=fixture; Secure' } });
       }
     }
@@ -436,4 +437,41 @@ test('protected media rejects unrelated redirects, active HTML, tampered and exp
   assert.equal(await headers.text(), '');
   f.advance(11 * 60 * 1000);
   assert.equal((await f.media(segment)).status, 404);
+});
+
+test('Normal: a temporary password service outage keeps the cooldown and then recovers', async t => {
+  const f = fixture(t);
+  const grant = await f.permit(await f.authenticate(), 'cast', 'normal');
+  let checks = 0;
+  f.state.checkResponse = () => {
+    checks++;
+    return Response.json({ error: true }, { status: 503, headers: { 'Retry-After': '23' } });
+  };
+  const failed = await f.media(grant.source);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('Retry-After'), '23');
+  assert.doesNotMatch((await failed.json()).error, /contraseña/i);
+  f.advance(1000);
+  const waiting = await f.media(grant.source);
+  assert.equal(waiting.status, 503);
+  assert.equal(waiting.headers.get('Retry-After'), '22');
+  assert.equal(checks, 1);
+  f.state.checkResponse = null;
+  f.advance(22000);
+  assert.equal((await f.media(grant.source)).status, 200);
+  assert.equal(f.state.minted.length, 1);
+});
+
+test('Normal: an explicit password rejection is not treated as an outage or retried', async t => {
+  const f = fixture(t);
+  const grant = await f.permit(await f.authenticate(), 'cast', 'normal');
+  f.state.checkResponse = () => Response.json({ error: true }, { status: 403 });
+  const denied = await f.media(grant.source);
+  assert.equal(denied.status, 502);
+  assert.match((await denied.json()).error, /contraseña/i);
+  assert.equal(denied.headers.get('Retry-After'), null);
+  const repeated = await f.media(grant.source);
+  assert.equal(repeated.status, 502);
+  assert.equal(repeated.headers.get('Retry-After'), '15');
+  assert.equal(f.state.minted.length, 0);
 });

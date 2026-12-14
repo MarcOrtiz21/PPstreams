@@ -29,7 +29,7 @@ export default function LazyImage({ src, alt, className, eager = false }) {
           className={`${className} ${eager ? '' : 'transition-opacity duration-500 opacity-0'}`}
           onLoad={(e) => { if (!eager) e.target.classList.remove('opacity-0'); }}
           onError={(e) => {
-            if (!e.target.src.endsWith('/poster-placeholder.svg')) e.target.src = '/poster-placeholder.svg';
+            if (!e.target.src.endsWith('/poster-placeholder.svg')) e.target.src = import.meta.env.BASE_URL + 'poster-placeholder.svg';
             e.target.classList.remove('opacity-0');
           }}
           loading={eager ? "eager" : "lazy"}

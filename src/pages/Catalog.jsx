@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useEffectEvent, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Film, Info, Grid, List as ListIcon, Filter, Monitor, Globe, Calendar, ArrowDownWideNarrow, X, AlertTriangle, Layers, Star, Download, ChevronLeft, ChevronRight } from 'lucide-react';
-import { UI_TRANSLATIONS, SHEET_ID, CACHE_VERSION, CACHE_TTL } from '../config';
-import { parseCSV, formatVideoQuality, translateLangs, fetchTMDB, shuffleArray } from '../utils';
+import { UI_TRANSLATIONS, CACHE_VERSION, CACHE_TTL } from '../config';
+import { loadMovies, fetchTMDB } from '../lib/catalogSource';
+import { readMovieRows, normalizeText } from '../../shared/catalog';
+import { cardAction, moveCardFocus } from '../lib/cardNavigation';
+import { formatVideoQuality, translateLangs, shuffleArray } from '../utils';
 import MovieRow from '../components/MovieRow';
 import LazyImage from '../components/LazyImage';
 
@@ -16,7 +19,24 @@ const getHash = (str) => {
     return hash;
 };
 
-export default function Catalog({ appLang }) {
+function MovieDialog({ children, title, onClose }) {
+  const ref = React.useRef(null);
+  React.useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => { dialog.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
+  }, []);
+  return (
+    <dialog ref={ref} aria-label={title} onCancel={e => { e.preventDefault(); onClose(); }}
+      className="fixed inset-0 m-0 open:flex h-[100dvh] w-full max-w-none max-h-none items-center justify-center bg-black/95 p-0 text-gray-200 backdrop-blur-xl md:p-8">
+      {children}
+    </dialog>
+  );
+}
+
+export default function Catalog({ appLang, category }) {
+  const isLibrary = category === 'pelis';
   const [searchParams, setSearchParams] = useSearchParams();
   const t = UI_TRANSLATIONS[appLang] || UI_TRANSLATIONS['es'];
 
@@ -59,98 +79,74 @@ export default function Catalog({ appLang }) {
       setLoading(true);
       setError(null);
       try {
-        const cacheKeyName = `plex_library_full_cache_${appLang}`;
-        let cachedRaw = null;
-        try { cachedRaw = localStorage.getItem(cacheKeyName); } catch { /* Cache storage is optional. */ }
+        const cacheKeyName = import.meta.env.MODE === 'offline-demo'
+          ? 'ppstreams.demo.movies.' + appLang
+          : 'plex_library_full_cache_' + appLang;
+        const version = CACHE_VERSION + '_stable_1';
+        try {
+          const snapshot = JSON.parse(localStorage.getItem(cacheKeyName));
+          if (snapshot?.version === version && Array.isArray(snapshot.items) && Array.isArray(snapshot.sagas)
+            && snapshot.items.every(item => typeof item?.title === 'string' && Array.isArray(item.genres))) {
+            cachedData = snapshot;
+            if (snapshot.items.length) {
+              setItems(snapshot.items);
+              setSagas(snapshot.sagas);
+              setHeroItem(snapshot.items[0]);
+              setLoading(false);
+            }
+          }
+        } catch { /* Optional, recoverable cache. */ }
 
-        if (cachedRaw && !isRefresh) {
-            try {
-                const parsed = JSON.parse(cachedRaw);
-                if (parsed.version === CACHE_VERSION) {
-                    cachedData = parsed;
-                }
-            } catch { /* Ignore an invalid cached catalogue. */ }
-        }
-
-        // 1. Descargamos el texto crudo del Excel siempre (es ultrarrápido y no consume recursos)
-        const response = await fetch(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&_t=${Date.now()}`, { cache: 'no-store', signal: controller.signal });
-        if (!response.ok) throw new Error('No se pudo cargar la biblioteca. Comprueba tu conexión.');
-        const csvText = await response.text();
+        const csvText = await loadMovies(controller.signal);
         if (!active) return;
         const currentHash = getHash(csvText);
+        if (cachedData?.items.length && cachedData.hash === currentHash && cachedData.complete &&
+            Date.now() - cachedData.timestamp < CACHE_TTL && !isRefresh) return;
 
-        // 2. SINCRONIZACIÓN INTELIGENTE: Si el Excel es idéntico a la última vez y la caché sirve, cargamos al instante
-        if (cachedData && cachedData.hash === currentHash && (Date.now() - cachedData.timestamp < CACHE_TTL) && !isRefresh) {
-            if (cachedData.items && cachedData.items.length > 0) {
-                setItems(cachedData.items);
-                setSagas(cachedData.sagas || []);
-                const topMovies = cachedData.items.filter(m => parseFloat(m.rating || 0) > 7.0);
-                const pool = topMovies.length > 0 ? topMovies : cachedData.items;
-                setHeroItem(pool[Math.floor(Math.random() * pool.length)]);
-                setLoading(false);
-                return;
-            }
-        }
-
-        // 3. Si hay cambios en el Excel (Hash distinto) o forzamos refresh, procesamos los datos
-        const parsedData = parseCSV(csvText);
-        if (!parsedData.length) throw new Error('La biblioteca no contiene datos.');
-        const headerRowIdx = parsedData.findIndex(row => row.some(c => typeof c === 'string' && (c.toLowerCase().includes('título') || c.toLowerCase().includes('title'))));
-        const validHeaderIdx = headerRowIdx !== -1 ? headerRowIdx : 0;
-        const headers = parsedData[validHeaderIdx].map(h => (h || '').toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
-        const getIdx = (keys) => headers.findIndex(h => keys.some(k => h.includes(k)));
-        
-        const idxTitle = getIdx(['titulo', 'title']);
-        if (idxTitle === -1) throw new Error('No se encuentra la columna de títulos en la biblioteca.');
-        const idxYear = getIdx(['ano', 'year', 'año']);
-        const idxLang = getIdx(['idioma', 'lenguaje']);
-        const idxQual = getIdx(['calidad']);
-        let idxLink = getIdx(['lnkf']);
-        if (idxLink === -1) idxLink = getIdx(['link final', 'url final', 'descarga']);
-
-        const rawRows = parsedData.slice(validHeaderIdx + 1).filter(r => r[idxTitle]);
-        const chunkSize = 15; 
-        const enriched = [];
-        const translatedNoDesc = t.sin_descripcion;
-        
-        for (let i = 0; i < rawRows.length; i += chunkSize) {
-          const chunk = rawRows.slice(i, i + chunkSize);
-          const chunkEnriched = await Promise.all(chunk.map(async (row, idx) => {
-            const title = row[idxTitle];
-            const year = row[idxYear] || '?';
-            
-            let rawLink = '';
-            if (idxLink !== -1 && row[idxLink] && typeof row[idxLink] === 'string' && row[idxLink].trim().includes('http')) {
-                rawLink = row[idxLink]; 
-            } else {
-                const cellHttp = [...row].reverse().find(c => c && typeof c === 'string' && (c.trim().includes('http') || c.trim().includes('www.')));
-                if (cellHttp) rawLink = cellHttp;
-            }
-            let finalLink = rawLink.trim();
-            if (!finalLink || finalLink.toLowerCase() === 'link' || finalLink.toLowerCase() === 'lnkf') finalLink = '#';
-            else if (finalLink !== '#' && !finalLink.startsWith('http')) finalLink = 'https://' + finalLink;
-
-            const tmdb = await fetchTMDB(title, year, appLang, isRefresh, 2, controller.signal);
-            
-            return {
-              id: `item-${i + idx}`,
-              isSaga: false,
-              title: title, 
-              displayTitle: tmdb?.tmdbTitle || title, 
-              year: tmdb?.year || year,
-              description: tmdb?.overview || translatedNoDesc,
-              image: tmdb?.poster || '/poster-placeholder.svg',
-              backdrop: tmdb?.backdrop || tmdb?.poster,
-              videoQuality: formatVideoQuality(idxQual !== -1 ? row[idxQual] : ''),
-              language: idxLang !== -1 ? translateLangs(row[idxLang], appLang) : 'N/A',
-              link: finalLink,
-              genres: tmdb?.genres?.length ? tmdb.genres : ["Otros"],
-              collection: tmdb?.collection || null,
-              rating: tmdb?.rating || 'N/A'
+        const rows = readMovieRows(csvText);
+        const previous = new Map(cachedData?.items.map(item => [item.id, item]));
+        const enriched = rows.map(row => {
+          const last = previous.get(row.id);
+          return {
+            id: row.id, isSaga: false, title: row.title, displayTitle: last?.displayTitle || row.title,
+            year: last?.year || row.year, description: last?.description || t.sin_descripcion,
+            image: last?.image || import.meta.env.BASE_URL + 'poster-placeholder.svg', backdrop: last?.backdrop || null,
+            videoQuality: formatVideoQuality(row.quality), language: translateLangs(row.language),
+            link: row.link, genres: row.genre ? row.genre.split(/[,;|]/).map(g => g.trim()).filter(Boolean) : last?.genres || ['Otros'],
+            collection: last?.collection || null, rating: last?.rating || 'N/A',
+            metadataAt: last?.metadataAt || 0,
+          };
+        });
+        // The text catalogue is usable even if the metadata provider is slow.
+        setItems([...enriched]);
+        setSagas([]);
+        setHeroItem(enriched[0] || null);
+        setLoading(false);
+        const queue = rows.map((row, i) => ({ row, i }))
+          .filter(({ i }) => isRefresh || Date.now() - enriched[i].metadataAt >= CACHE_TTL);
+        let complete = true;
+        for (let offset = 0; offset < queue.length; offset += 10) {
+          const batch = queue.slice(offset, offset + 10);
+          const results = await Promise.all(batch.map(async ({ row, i }) => {
+            const tmdb = await fetchTMDB(row.title, row.year, appLang, isRefresh, 1, controller.signal);
+            if (!tmdb) return false;
+            const item = enriched[i];
+            enriched[i] = { ...item,
+              displayTitle: tmdb.tmdbTitle || item.displayTitle, year: tmdb.year || item.year,
+              description: tmdb.overview || item.description, image: tmdb.poster || item.image,
+              backdrop: tmdb.backdrop || tmdb.poster || item.backdrop, rating: tmdb.rating || item.rating,
+              genres: tmdb.genres?.length ? tmdb.genres : item.genres,
+              collection: tmdb.collection || item.collection, metadataAt: Date.now(),
             };
+            return true;
           }));
           if (!active) return;
-          enriched.push(...chunkEnriched);
+          if (!results.every(Boolean)) complete = false;
+          if (offset === 0) {
+            setItems([...enriched]);
+            setHeroItem(enriched[0] || null);
+          }
+          if (!results.some(Boolean)) break; // An outage should not fan out across the rest of the sheet.
         }
 
         const sagaMap = new Map();
@@ -178,15 +174,14 @@ export default function Catalog({ appLang }) {
         setItems(enriched);
         setSagas(sagasArray);
         
-        const topMoviesFetch = enriched.filter(m => parseFloat(m.rating || 0) > 7.0);
-        const poolFetch = topMoviesFetch.length > 0 ? topMoviesFetch : enriched;
-        setHeroItem(poolFetch[Math.floor(Math.random() * poolFetch.length)]);
-        
+        const featured = enriched.find(item => parseFloat(item.rating) > 7) || enriched[0];
+        setHeroItem(featured || null);
+
         setLoading(false);
 
         // Guardamos la nueva caché, incluyendo el HASH para compararlo en el futuro
         try { localStorage.setItem(cacheKeyName, JSON.stringify({
-            version: CACHE_VERSION, 
+            version, complete,
             timestamp: Date.now(), 
             hash: currentHash,
             items: enriched, 
@@ -213,17 +208,20 @@ export default function Catalog({ appLang }) {
   }, [appLang, isRefresh, t.sin_descripcion, reloadAttempt]);
 
   const openModal = (item) => {
-      searchParams.set('v', item.id);
-      setSearchParams(searchParams, { replace: true });
+      if (!item) return;
+      const next = new URLSearchParams(searchParams);
+      next.set('v', item.id);
+      setSearchParams(next, { replace: Boolean(paramV) });
   };
 
   const closeModal = () => {
-      searchParams.delete('v');
-      setSearchParams(searchParams, { replace: true });
+      const next = new URLSearchParams(searchParams);
+      next.delete('v');
+      setSearchParams(next, { replace: true });
   };
 
   const categoriesData = useMemo(() => {
-    if (searchQuery || items.length === 0) return [];
+    if (isLibrary || searchQuery || items.length === 0) return [];
     
     let cats = [];
     cats.push({ title: t.recomendados, items: shuffleArray([...items]), icon: <Star size={22}/> });
@@ -257,15 +255,14 @@ export default function Catalog({ appLang }) {
     });
 
     return [...cats, ...shuffleArray(genreCats)];
-  }, [items, sagas, searchQuery, t]);
+  }, [items, sagas, searchQuery, t, isLibrary]);
 
   const rawDisplayItems = useMemo(() => searchQuery
     ? items.filter(i =>
-        i.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (i.displayTitle && i.displayTitle.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (i.description || '').toLowerCase().includes(searchQuery.toLowerCase())
+        normalizeText([i.title, i.displayTitle, i.description].join(' ')).includes(normalizeText(searchQuery))
       )
-    : (selectedCategory ? selectedCategory.items : []), [searchQuery, items, selectedCategory]);
+    : (isLibrary ? items : categoriesData.find(c => c.title === selectedCategory?.title)?.items || []),
+    [searchQuery, items, selectedCategory, categoriesData, isLibrary]);
 
   const availableGenres = useMemo(() => Array.from(new Set(rawDisplayItems.flatMap(i => i.genres || []))).filter(g => g && g.toLowerCase() !== 'saga').sort(), [rawDisplayItems]);
 
@@ -309,14 +306,14 @@ export default function Catalog({ appLang }) {
         <div className="flex flex-wrap items-center gap-2 md:gap-3 w-full">
             <div className="relative flex-1 min-w-[130px] lg:flex-none">
                 <Filter className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={14} />
-                <select value="default" onChange={e => { if (e.target.value !== 'default' && !filterGenres.includes(e.target.value)) setFilterGenres([...filterGenres, e.target.value]); }} className="appearance-none bg-neutral-900 border border-white/20 text-xs md:text-sm rounded-lg pl-8 pr-3 py-2 text-white outline-none focus:border-[#e5a00d] w-full truncate">
+                <select aria-label={t.filtro_genero} value="default" onChange={e => { if (e.target.value !== 'default' && !filterGenres.includes(e.target.value)) setFilterGenres([...filterGenres, e.target.value]); }} className="appearance-none bg-neutral-900 border border-white/20 text-xs md:text-sm rounded-lg pl-8 pr-3 py-2 text-white outline-none focus:border-[#e5a00d] w-full truncate">
                     <option value="default" disabled>{t.filtro_genero}</option>
                     {availableGenres.filter(g => !filterGenres.includes(g)).map(g => <option key={g} value={g}>{g}</option>)}
                 </select>
             </div>
             <div className="relative flex-1 min-w-[150px] lg:flex-none">
                 <ArrowDownWideNarrow className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={14} />
-                <select value={sortBy} onChange={e => setSortBy(e.target.value)} className="appearance-none bg-neutral-900 border border-white/20 text-xs md:text-sm rounded-lg pl-8 pr-3 py-2 text-white outline-none focus:border-[#e5a00d] w-full truncate">
+                <select aria-label={t.orden_defecto} value={sortBy} onChange={e => setSortBy(e.target.value)} className="appearance-none bg-neutral-900 border border-white/20 text-xs md:text-sm rounded-lg pl-8 pr-3 py-2 text-white outline-none focus:border-[#e5a00d] w-full truncate">
                 <option value="default">{t.orden_defecto}</option>
                 <option value="az">{t.orden_az}</option>
                 <option value="za">{t.orden_za}</option>
@@ -327,7 +324,9 @@ export default function Catalog({ appLang }) {
         </div>
         {hasActiveFilters && (
           <div className="flex flex-wrap items-center gap-2 mt-1">
-             <button onClick={() => { setFilterGenres([]); setFilterQualities([]); setFilterLanguages([]); setFilterYears([]); }} className="text-[11px] text-[#e5a00d] underline transition-colors">{t.limpiar}</button>
+                           {filterGenres.map(g => <button key={g} type="button" onClick={() => setFilterGenres(filterGenres.filter(value => value !== g))}
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-xs">{g} <X size={14}/></button>)}
+              <button onClick={() => { setFilterGenres([]); setFilterQualities([]); setFilterLanguages([]); setFilterYears([]); }} className="text-[11px] text-[#e5a00d] underline transition-colors">{t.limpiar}</button>
           </div>
         )}
       </div>
@@ -341,7 +340,7 @@ export default function Catalog({ appLang }) {
       return (
         <div className="flex flex-col gap-3 md:gap-4 w-full">
           {arrayToRender.map(item => (
-            <div key={item.id} className="group cursor-pointer flex gap-4 md:gap-6 bg-neutral-900/30 hover:bg-neutral-800/60 border border-white/5 rounded-xl p-3 md:p-4 transition-all" onClick={() => openModal(item)}>
+            <div key={item.id} className="group cursor-pointer flex gap-4 md:gap-6 bg-neutral-900/30 hover:bg-neutral-800/60 border border-white/5 rounded-xl p-3 md:p-4 transition-all" {...cardAction(() => openModal(item))}>
                <div className="w-20 md:w-28 shrink-0 aspect-[2/3] rounded-lg overflow-hidden shadow-lg group-hover:scale-105 transition-transform">
                  <LazyImage src={item.image} alt={item.displayTitle || item.title} className="w-full h-full object-cover" />
                </div>
@@ -368,7 +367,7 @@ export default function Catalog({ appLang }) {
     return (
       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3 md:gap-6">
         {arrayToRender.map(item => (
-          <div key={item.id} className="group cursor-pointer flex flex-col" onClick={() => openModal(item)}>
+          <div key={item.id} className="group cursor-pointer flex flex-col" {...cardAction(() => openModal(item))}>
             <div className="aspect-[2/3] rounded-lg overflow-hidden border border-white/5 bg-neutral-900 group-hover:scale-105 transition-transform duration-300 shadow-xl">
               <LazyImage src={item.image} alt={item.displayTitle || item.title} className="w-full h-full object-cover" />
             </div>
@@ -381,7 +380,7 @@ export default function Catalog({ appLang }) {
 
   if (loading) {
       return (
-          <div className="h-screen flex flex-col items-center justify-center gap-5">
+          <div role="status" className="h-screen flex flex-col items-center justify-center gap-5">
             <div className="w-12 h-12 border-4 border-[#e5a00d] border-t-transparent rounded-full animate-spin"></div>
             <p className="text-gray-500 font-medium animate-pulse">{t.sinc_biblio}</p>
           </div>
@@ -389,15 +388,16 @@ export default function Catalog({ appLang }) {
   }
 
   return (
-    <div className="animate-in fade-in duration-300">
+    <div onKeyDown={moveCardFocus} className="animate-in fade-in duration-300">
         {error && <div role="alert" className="mx-4 mt-36 rounded-xl border border-red-500/30 bg-neutral-900 p-6 text-center md:mx-12">
           <h2 className="mb-2 text-lg font-bold text-red-400">{t.error_fallo}</h2>
           <p className="text-sm text-gray-300">{error}</p>
           <button type="button" onClick={() => setReloadAttempt(value => value + 1)} className="mt-4 rounded-lg bg-[#e5a00d] px-4 py-2 font-bold text-black">Reintentar</button>
         </div>}
+        {paramV && !selectedItem && !error && <p role="status" className="pt-36 text-center text-gray-300">Esta ficha no está disponible. <button className="text-[#e5a00d] underline" onClick={closeModal}>{t.volver}</button></p>}
         {!items.length && !error && <p role="status" className="pt-36 text-center text-gray-400">La biblioteca todavía no contiene películas.</p>}
-        {heroItem && !searchQuery && !selectedCategory && (
-        <div className="relative h-[65vh] md:h-[85vh] w-full mb-6 md:mb-12 overflow-hidden">
+        {heroItem && !isLibrary && !searchQuery && !selectedCategory && (
+        <div className="relative h-[max(28rem,55vh)] md:h-[max(30rem,57vh)] w-full mb-6 md:mb-12 overflow-hidden">
             <img src={heroItem.backdrop || heroItem.image} className="w-full h-full object-cover object-top sm:object-center opacity-90 md:opacity-100" alt="Hero Banner" />
             <div className="absolute inset-0 bg-gradient-to-r from-[#0f0f0f] via-[#0f0f0f]/80 md:via-[#0f0f0f]/60 to-transparent"></div>
             <div className="absolute inset-0 bg-gradient-to-t from-[#0f0f0f] via-[#0f0f0f]/20 md:via-transparent to-transparent"></div>
@@ -419,19 +419,19 @@ export default function Catalog({ appLang }) {
         </div>
         )}
 
-        <div className={searchQuery || selectedCategory ? 'pt-36 md:pt-32 px-4 md:px-12' : 'relative z-20 -mt-8 md:-mt-16'}>
-            {searchQuery || selectedCategory ? (
+        <div className={isLibrary || searchQuery || selectedCategory ? 'pt-36 md:pt-32 px-4 md:px-12' : 'relative z-20 -mt-8 md:-mt-16'}>
+            {isLibrary || searchQuery || selectedCategory ? (
                 <div>
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 md:mb-8">
                     <h2 className="text-xl md:text-3xl font-bold text-white flex items-center gap-2">
-                        {selectedCategory && <button onClick={() => setSelectedCategory(null)} className="mr-2 text-gray-400 hover:text-[#e5a00d] transition-colors"><ChevronLeft size={28}/></button>}
-                        {searchQuery ? t.resultados : selectedCategory.title}
+                        {!isLibrary && selectedCategory && <button type="button" aria-label={t.volver} onClick={() => setSelectedCategory(null)} className="mr-2 text-gray-400 hover:text-[#e5a00d] transition-colors"><ChevronLeft size={28}/></button>}
+                        {searchQuery ? t.resultados : isLibrary ? t.pelis : selectedCategory.title}
                     </h2>
                     <div className="flex flex-col md:flex-row items-start md:items-center gap-4">
                         {renderFiltersAndSorting()}
                         <div className="flex items-center gap-1 bg-neutral-900/80 p-1 rounded-lg border border-white/5 w-max">
-                            <button onClick={() => setViewMode('grid')} className={`p-1.5 md:p-2 rounded-md ${viewMode === 'grid' ? 'bg-[#e5a00d] text-black shadow' : 'text-gray-400 hover:text-white'}`}><Grid size={16}/></button>
-                            <button onClick={() => setViewMode('list')} className={`p-1.5 md:p-2 rounded-md ${viewMode === 'list' ? 'bg-[#e5a00d] text-black shadow' : 'text-gray-400 hover:text-white'}`}><ListIcon size={16}/></button>
+                            <button type="button" aria-label="Cuadrícula" aria-pressed={viewMode === 'grid'} onClick={() => setViewMode('grid')} className={`p-1.5 md:p-2 rounded-md ${viewMode === 'grid' ? 'bg-[#e5a00d] text-black shadow' : 'text-gray-400 hover:text-white'}`}><Grid size={16}/></button>
+                            <button type="button" aria-label="Lista" aria-pressed={viewMode === 'list'} onClick={() => setViewMode('list')} className={`p-1.5 md:p-2 rounded-md ${viewMode === 'list' ? 'bg-[#e5a00d] text-black shadow' : 'text-gray-400 hover:text-white'}`}><ListIcon size={16}/></button>
                         </div>
                     </div>
                     </div>
@@ -452,10 +452,10 @@ export default function Catalog({ appLang }) {
         </div>
 
         {selectedItem && (
-            <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 md:p-8 bg-black/95 backdrop-blur-xl animate-in fade-in duration-300">
+            <MovieDialog title={selectedItem.displayTitle || selectedItem.title} onClose={closeModal}>
                 <div className="absolute inset-0" onClick={closeModal}></div>
                 <div className="bg-[#1a1a1c] w-full h-full md:h-auto md:max-w-6xl md:rounded-2xl overflow-hidden shadow-[0_0_100px_rgba(0,0,0,0.8)] relative flex flex-col sm:flex-row max-h-[100vh] sm:max-h-[95vh] animate-in zoom-in-95 duration-300">
-                    <button onClick={closeModal} className="absolute top-4 right-4 z-50 p-2 bg-black/50 hover:bg-[#e5a00d] text-white hover:text-black rounded-full transition-all"><X size={24} /></button>
+                    <button type="button" aria-label={t.volver} onClick={closeModal} className="absolute top-4 right-4 z-50 p-2 bg-black/50 hover:bg-[#e5a00d] text-white hover:text-black rounded-full transition-all"><X size={24} /></button>
                     <div className="w-full sm:w-[300px] lg:w-[400px] relative shrink-0 h-[35vh] sm:h-auto bg-black">
                         <img src={selectedItem.image} className="w-full h-full object-contain sm:object-cover" alt="Poster" />
                         <div className="absolute inset-0 bg-gradient-to-t from-[#1a1a1c] via-transparent sm:bg-gradient-to-r sm:from-transparent sm:to-[#1a1a1c]"></div>
@@ -472,7 +472,7 @@ export default function Catalog({ appLang }) {
                                       <h4 className="text-white font-bold text-sm md:text-base mb-4 border-b border-white/10 pb-2">{t.pelis_biblioteca} ({selectedItem.movies?.length})</h4>
                                       <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-3 md:gap-4">
                                          {selectedItem.movies?.map(movie => (
-                                            <div key={movie.id} className="cursor-pointer group flex flex-col" onClick={() => openModal(movie)}>
+                                            <div key={movie.id} className="cursor-pointer group flex flex-col" {...cardAction(() => openModal(movie))}>
                                                <div className="aspect-[2/3] rounded-md overflow-hidden relative shadow-lg">
                                                    <LazyImage src={movie.image} alt={movie.displayTitle || movie.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                                                </div>
@@ -492,7 +492,7 @@ export default function Catalog({ appLang }) {
                                   ))}
                                 </div>
                                 {selectedItem.collection && (
-                                    <div className="text-gray-400 font-bold text-xs md:text-sm mb-2 flex items-center gap-1 cursor-pointer hover:text-white transition-colors" onClick={() => openModal(sagas.find(s => s.id === `saga-${selectedItem.collection.id}`))}>
+                                    <div className="text-gray-400 font-bold text-xs md:text-sm mb-2 flex items-center gap-1 cursor-pointer hover:text-white transition-colors" {...cardAction(() => openModal(sagas.find(s => s.id === `saga-${selectedItem.collection.id}`)), false)}>
                                         <Layers size={14}/> {selectedItem.collection.name} <ChevronRight size={14}/>
                                     </div>
                                 )}
@@ -559,7 +559,7 @@ export default function Catalog({ appLang }) {
                         )}
                     </div>
                 </div>
-            </div>
+            </MovieDialog>
         )}
     </div>
   );

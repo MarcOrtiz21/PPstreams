@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:preview": "vite build --config vite.preview.js --mode offline-demo",
+    "test:preview": "npm run build:preview && node tests/support/check-preview.mjs",
     "lint": "eslint .",
     "test": "node --test tests/*.test.js",
-    "test:e2e": "playwright test",
+    "test:e2e": "npm run build && playwright test",
     "preview": "npm run build && wrangler pages dev dist",
     "deploy": "npm run build && wrangler pages deploy dist --project-name=elppstrmstv"
   },

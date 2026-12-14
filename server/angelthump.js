@@ -69,6 +69,14 @@ async function streamCredentials(env, channel, mode) {
   return /^(sin contraseña|sense contrasenya|sen contrasinal|pasahitzik ez)$/i.test(value.trim()) ? '' : value;
 }
 
+function checkAvailability(response) {
+  if (response.status !== 408 && response.status !== 429 && response.status < 500) return;
+  const raw = response.headers.get('Retry-After') || '';
+  const seconds = /^\d+$/.test(raw) ? Number(raw) : Math.ceil((Date.parse(raw) - Date.now()) / 1000);
+  throw new LiveError(503, 'El servicio de emisión no responde temporalmente.',
+    Number.isFinite(seconds) && seconds > 0 ? seconds : 15);
+}
+
 async function issueToken(env, channel, mode) {
   const premium = mode === 'premium';
   const credential = await streamCredentials(env, channel, mode);
@@ -77,6 +85,7 @@ async function issueToken(env, channel, mode) {
   if (premium) headers.set('Cookie', `angelthump.sid=${credential}`);
   else if (credential) {
     const users = await fetchProvider(`https://api.angelthump.com/v3/users?${new URLSearchParams({ username: channel })}`, { headers });
+    checkAvailability(users);
     if (!users.ok) throw new LiveError(502, 'AngelThump no pudo localizar la emisión.');
     const result = await users.json();
     const id = (Array.isArray(result) ? result : result.data)?.[0]?.id;
@@ -84,7 +93,14 @@ async function issueToken(env, channel, mode) {
     const check = await fetchProvider('https://api.angelthump.com/v3/streams/password', {
       method: 'POST', headers, body: JSON.stringify({ user_id: id, password: credential }),
     });
-    if (!check.ok || (await check.json()).error === true) throw new LiveError(502, 'AngelThump rechazó la contraseña del directo.');
+    checkAvailability(check);
+    const verification = await check.json().catch(() => null);
+    if ([401, 403].includes(check.status) || verification?.error === true) {
+      throw new LiveError(502, 'AngelThump rechazó la contraseña del directo.');
+    }
+    if (!check.ok || !verification || typeof verification !== 'object') {
+      throw new LiveError(502, 'No se pudo validar la respuesta del servicio de emisión.');
+    }
     const session = check.headers.get('Set-Cookie')?.split(';')[0];
     if (session) headers.set('Cookie', session);
   }
@@ -92,7 +108,7 @@ async function issueToken(env, channel, mode) {
     method: 'POST', headers, body: JSON.stringify({ patreon: premium }),
   });
   if (result.status === 404) throw new LiveError(404, 'La emisión no está disponible.');
-  if (result.status === 429) throw new LiveError(503, 'AngelThump está ocupado. Inténtalo en un momento.', 10);
+  checkAvailability(result);
   if (!result.ok) throw new LiveError(502, 'AngelThump rechazó la solicitud de reproducción.');
   const data = await result.json();
   if (typeof data.token !== 'string' || !data.token || data.token.length > 4096) throw new LiveError(502, 'AngelThump no entregó un permiso de reproducción válido.');
@@ -113,8 +129,11 @@ export async function getStreamToken(env, { channel, mode, session_id: sessionId
     if (typeof token === 'string') return { token, version: saved.renew_at };
   }
   if (saved?.retry_at > now) {
+    if (saved.last_failure === 502) {
+      throw new LiveError(502, 'No se pudo validar la emisión. Espera antes de volver a intentarlo.', Math.ceil((saved.retry_at - now) / 1000));
+    }
     if (saved.last_failure === 404) throw new LiveError(404, 'La emisión no está disponible.');
-    throw new LiveError(503, 'El permiso de vídeo se está renovando. Inténtalo en un momento.', Math.min(10, Math.ceil((saved.retry_at - now) / 1000)));
+    throw new LiveError(503, 'El permiso de vídeo se está renovando. Inténtalo en un momento.', Math.ceil((saved.retry_at - now) / 1000));
   }
   const lease = randomId();
   const claim = await query(env, `INSERT INTO live_streams (stream_key, session_id, lease_id, retry_at) VALUES (?, ?, ?, ?)
@@ -132,8 +151,10 @@ export async function getStreamToken(env, { channel, mode, session_id: sessionId
     return { token, version };
   } catch (error) {
     const status = error instanceof LiveError ? error.status : 502;
+    const cooldown = Math.max(15, error instanceof LiveError ? error.retryAfter || 0 : 0);
+    if (error instanceof LiveError && status === 503) error.retryAfter = cooldown;
     await query(env, `UPDATE live_streams SET retry_at = ?, lease_id = NULL, last_failure = ?, sealed_token = NULL, renew_at = 0
-      WHERE stream_key = ? AND lease_id = ?`, Date.now() + 15000, status, key, lease).run();
+      WHERE stream_key = ? AND lease_id = ?`, Date.now() + cooldown * 1000, status, key, lease).run();
     throw error;
   }
 }

@@ -1,7 +1,9 @@
-import { parseCSV } from '../../shared/csv.js';
+import { readMovieRows, readSeriesRows } from '../../shared/catalog.js';
 
 export async function onRequest(context) {
     const SHEET_ID = "104RB6GK9_m_nzIakTU3MJLaDJPwt9fYmfHF3ikyixFE";
+    const input = new URL(context.request.url);
+    const series = input.searchParams.get('type') === 'series';
     const cache = caches.default;
     const cacheKey = new Request(context.request.url);
 
@@ -11,48 +13,32 @@ export async function onRequest(context) {
     }
 
     try {
-        const res = await fetch(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv`);
+        const url = new URL('https://docs.google.com/spreadsheets/d/' + SHEET_ID + '/gviz/tq');
+        url.searchParams.set('tqx', 'out:csv');
+        url.searchParams.set('sheet', series ? 'Listado Series' : 'Listado Películas');
+        if (series) {
+            // The series sheet starts on row 2. B:F is descriptive only.
+            url.searchParams.set('range', 'B2:F');
+            url.searchParams.set('headers', '0');
+        }
+        const res = await fetch(url.href, { signal: AbortSignal.timeout(10000) });
         if (!res.ok) throw new Error("Fallo en la conexión con el origen de datos.");
 
         const csvText = await res.text();
 
-        const parsedData = parseCSV(csvText);
-        if (!parsedData.length) throw new Error('La biblioteca no contiene datos.');
-        const headerRowIdx = parsedData.findIndex(row => row.some(c => typeof c === 'string' && (c.toLowerCase().includes('título') || c.toLowerCase().includes('title'))));
-        const validHeaderIdx = headerRowIdx !== -1 ? headerRowIdx : 0;
+        if (series) {
+            const rows = readSeriesRows(csvText);
+            const result = Response.json(rows, { headers: {
+                'Cache-Control': 'public, max-age=120, s-maxage=300',
+                'X-Content-Type-Options': 'nosniff',
+            } });
+            context.waitUntil(cache.put(cacheKey, result.clone()));
+            return result;
+        }
 
-        const headers = parsedData[validHeaderIdx].map(h => (h || '').toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
-        const getIdx = (keys) => headers.findIndex(h => keys.some(k => h.includes(k)));
-
-        const idxTitle = getIdx(['titulo', 'title']);
-        if (idxTitle === -1) throw new Error('No se encuentra la columna de títulos.');
-        const idxYear = getIdx(['ano', 'year', 'año']);
-        const idxLang = getIdx(['idioma', 'lenguaje']);
-        const idxQual = getIdx(['calidad']);
-        let idxLink = getIdx(['lnkf', 'link final', 'url final', 'descarga']);
-
-        const rawRows = parsedData.slice(validHeaderIdx + 1).filter(r => r[idxTitle]);
-
-        const items = rawRows.map(row => {
-            let rawLink = '';
-            if (idxLink !== -1 && row[idxLink] && typeof row[idxLink] === 'string' && row[idxLink].trim().includes('http')) {
-                rawLink = row[idxLink];
-            } else {
-                const cellHttp = [...row].reverse().find(c => c && typeof c === 'string' && (c.trim().includes('http') || c.trim().includes('www.')));
-                if (cellHttp) rawLink = cellHttp;
-            }
-            let finalLink = rawLink.trim();
-            if (!finalLink || finalLink.toLowerCase() === 'link' || finalLink.toLowerCase() === 'lnkf') finalLink = '#';
-            else if (finalLink !== '#' && !finalLink.startsWith('http')) finalLink = 'https://' + finalLink;
-
-            return {
-                title: row[idxTitle].trim(),
-                year: row[idxYear] ? row[idxYear].trim() : '?',
-                quality: idxQual !== -1 && row[idxQual] ? row[idxQual].trim() : '',
-                language: idxLang !== -1 && row[idxLang] ? row[idxLang].trim() : 'N/A',
-                link: finalLink
-            };
-        });
+        const items = readMovieRows(csvText).map(({ title, year, quality, language, link }) => ({
+            title, year, quality, language, link,
+        }));
 
         const jsonResponse = new Response(JSON.stringify(items), {
             status: 200,
@@ -67,6 +53,9 @@ export async function onRequest(context) {
         return jsonResponse;
 
     } catch (error) {
+        if (series) return Response.json({ error: 'No se pudo actualizar Series.' }, {
+            status: 503, headers: { 'Cache-Control': 'no-store' },
+        });
         return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
     }
 }

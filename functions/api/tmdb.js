@@ -18,6 +18,16 @@ export async function onRequest(context) {
     }
 
     const TMDB_API_KEY = env.TMDB_API_KEY;
+    const upstream = async address => {
+        if (!TMDB_API_KEY) throw new Error('Metadata unavailable');
+        const result = await fetch(address, { signal: AbortSignal.timeout(7000) });
+        if (!result.ok) {
+            const error = new Error('Metadata unavailable');
+            error.retryAfter = result.headers.get('Retry-After');
+            throw error;
+        }
+        return result;
+    };
 
     try {
         const cache = caches.default;
@@ -40,7 +50,7 @@ export async function onRequest(context) {
         const fetchMovieId = async (query, y, l) => {
             let sUrl = `https://api.themoviedb.org/3/search/movie?api_key=${TMDB_API_KEY}&language=${l}&query=${encodeURIComponent(query)}&page=1&include_adult=false`;
             if (y && y !== '?') sUrl += `&primary_release_year=${y}`;
-            const res = await fetch(sUrl);
+            const res = await upstream(sUrl);
             const data = await res.json();
             return data.results && data.results.length > 0 ? data.results[0].id : null;
         };
@@ -63,12 +73,12 @@ export async function onRequest(context) {
         if (!matchedId) {
             // Las colecciones también se buscan ancladas a 'es-ES'
             const cUrl = `https://api.themoviedb.org/3/search/collection?api_key=${TMDB_API_KEY}&language=es-ES&query=${encodeURIComponent(altTitle)}&page=1`;
-            const cRes = await fetch(cUrl);
+            const cRes = await upstream(cUrl);
             const cData = await cRes.json();
             if (cData.results && cData.results.length > 0) {
                 const collId = cData.results[0].id;
                 // Una vez encontrado el ID, la info se extrae en el idioma seleccionado (fetchLang)
-                const detailsRes = await fetch(`https://api.themoviedb.org/3/collection/${collId}?api_key=${TMDB_API_KEY}&language=${fetchLang}`);
+                const detailsRes = await upstream(`https://api.themoviedb.org/3/collection/${collId}?api_key=${TMDB_API_KEY}&language=${fetchLang}`);
                 collectionData = await detailsRes.json();
                 isCollectionMatch = true;
             }
@@ -82,14 +92,14 @@ export async function onRequest(context) {
 
         if (matchedId) {
             // Extraer la información en el idioma traducido exacto de la App
-            const detailsRes = await fetch(`https://api.themoviedb.org/3/movie/${matchedId}?api_key=${TMDB_API_KEY}&language=${fetchLang}`);
+            const detailsRes = await upstream(`https://api.themoviedb.org/3/movie/${matchedId}?api_key=${TMDB_API_KEY}&language=${fetchLang}`);
             let details = await detailsRes.json();
 
             // REGLA DE PRIORIDAD EXTENDIDA (Ahora cubre también los Géneros vacíos)
             const fallbackLang = lang.startsWith('es') ? 'en-US' : 'es-ES';
             
             if (!details.overview || !details.poster_path || !details.genres || details.genres.length === 0) {
-                const fallbackRes = await fetch(`https://api.themoviedb.org/3/movie/${matchedId}?api_key=${TMDB_API_KEY}&language=${fallbackLang}`);
+                const fallbackRes = await upstream(`https://api.themoviedb.org/3/movie/${matchedId}?api_key=${TMDB_API_KEY}&language=${fallbackLang}`);
                 const fallbackDetails = await fallbackRes.json();
 
                 if (!details.overview) details.overview = fallbackDetails.overview;
@@ -99,7 +109,7 @@ export async function onRequest(context) {
                 
                 // Doble fallback
                 if ((!details.overview || !details.poster_path) && fallbackLang !== 'en-US') {
-                    const fb2 = await fetch(`https://api.themoviedb.org/3/movie/${matchedId}?api_key=${TMDB_API_KEY}&language=en-US`);
+                    const fb2 = await upstream(`https://api.themoviedb.org/3/movie/${matchedId}?api_key=${TMDB_API_KEY}&language=en-US`);
                     const fbD2 = await fb2.json();
                     if (!details.overview) details.overview = fbD2.overview;
                     if (!details.poster_path) details.poster_path = fbD2.poster_path;
@@ -127,7 +137,7 @@ export async function onRequest(context) {
         } else if (isCollectionMatch && collectionData) {
             const cFbLang = lang.startsWith('es') ? 'en-US' : 'es-ES';
             if (!collectionData.overview || !collectionData.poster_path) {
-                const cFbRes = await fetch(`https://api.themoviedb.org/3/collection/${collectionData.id}?api_key=${TMDB_API_KEY}&language=${cFbLang}`);
+                const cFbRes = await upstream(`https://api.themoviedb.org/3/collection/${collectionData.id}?api_key=${TMDB_API_KEY}&language=${cFbLang}`);
                 const cFbD = await cFbRes.json();
                 if (!collectionData.overview) collectionData.overview = cFbD.overview;
                 if (!collectionData.poster_path) collectionData.poster_path = cFbD.poster_path;
@@ -160,6 +170,8 @@ export async function onRequest(context) {
         return jsonResponse;
 
     } catch (error) {
-        return new Response(JSON.stringify({ error: error.message }), { status: 500 });
+        const headers = { 'Cache-Control': 'no-store' };
+        if (error.retryAfter && /^\d{1,6}$/.test(error.retryAfter)) headers['Retry-After'] = error.retryAfter;
+        return Response.json({ error: 'Metadatos no disponibles temporalmente.' }, { status: 503, headers });
     }
 }

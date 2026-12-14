@@ -25,7 +25,19 @@ body {
 .stream-player .plyr { width: 100%; height: 100%; }
 .stream-player .plyr__video-wrapper { height: 100%; }
 .stream-player .plyr video { width: 100%; height: 100%; object-fit: contain; }
-.stream-player .stream-live-seek { touch-action: none; }
+.stream-player .stream-live-seek { touch-action: none; position: relative; z-index: 1; }
+.stream-live-buffer {
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  height: var(--plyr-range-track-height, 5px);
+  transform: translateY(-50%);
+  overflow: hidden;
+  border-radius: 999px;
+  pointer-events: none;
+  background: #454545;
+}
+.stream-live-buffer span { position: absolute; inset-block: 0; background: #b6bbc3; }
 .stream-cast { position: relative; display: flex; flex: 0 0 auto; }
 .stream-cast .stream-cast__button svg { fill: none; }
 .stream-cast__button[aria-pressed="true"] { color: var(--plyr-color-main); }
@@ -48,6 +60,7 @@ body {
     pointer-events: none;
     visibility: hidden;
 }
+.stream-cast .stream-cast__hint--error,
 .stream-cast:hover .stream-cast__hint,
 .stream-cast:focus-within .stream-cast__hint { visibility: visible; }
 
@@ -59,3 +72,12 @@ body {
 
 .scrollbar-hide::-webkit-scrollbar { display: none; }
 .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+
+:where(button, a, input, select, [tabindex]):focus-visible {
+  outline: 3px solid #ffc44d !important;
+  outline-offset: 3px;
+}
+[data-card] { scroll-margin-block: 9rem 2rem; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

@@ -108,3 +108,18 @@ test('only FMP4 streams send FMP4 hints to the receiver', () => {
   assert.equal(isCastCancellation({ code: 'cancel' }), true);
   assert.equal(isCastCancellation({ code: 'receiver_unavailable' }), false);
 });
+
+test('Cast may recover on user retry even if the SDK arrived after timeout', async () => {
+  const sdk = sdkHost(false);
+  const load = createCastLoader(sdk.host);
+  const first = load();
+  const rejected = assert.rejects(first, /Google Cast/);
+  [...sdk.timers.values()][0]();
+  await rejected;
+  sdk.install();
+  const retry = load();
+  assert.notStrictEqual(retry, first);
+  assert.strictEqual(await retry, sdk.context);
+  assert.strictEqual(load(), retry);
+  assert.equal(sdk.options.length, 1);
+});

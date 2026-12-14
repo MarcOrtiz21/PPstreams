@@ -10,7 +10,20 @@ export const fetchTMDB = async (title, year, appLang, refresh = false, retries =
         let url = `${API_BASE}/tmdb?title=${encodeURIComponent(title)}&year=${encodeURIComponent(year)}&lang=${appLang}`;
         if (refresh) url += `&refresh=true`;
         
-        const res = await fetch(url, { signal });
+        const timeout = new AbortController();
+        const abort = () => timeout.abort();
+        signal?.throwIfAborted();
+        signal?.addEventListener('abort', abort, { once: true });
+        const timer = setTimeout(abort, 10000);
+        let res;
+        try {
+            res = await fetch(url, { signal: timeout.signal });
+            if (res.ok) return await res.json();
+        } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+        }
+        if ([400, 401, 403, 404, 429, 503].includes(res.status)) return null;
         // Si hay error (ej. límite de Cloudflare), reintentamos tras medio segundo
         if (!res.ok) {
             if (retries > 0) {
@@ -19,9 +32,10 @@ export const fetchTMDB = async (title, year, appLang, refresh = false, retries =
             }
             return null;
         }
-        return await res.json();
+        return null;
     } catch (error) {
         if (signal?.aborted) throw error;
+        if (error.name === 'AbortError') return null;
         if (retries > 0) {
             await new Promise(resolve => setTimeout(resolve, 500));
             return fetchTMDB(title, year, appLang, refresh, retries - 1, signal);

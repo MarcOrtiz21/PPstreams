@@ -1,3 +1,4 @@
+import { cardAction } from '../lib/cardNavigation';
 import React, { useState, useRef, useEffect } from 'react';
 import { ChevronRight, ChevronLeft, Monitor, Star, Grid } from 'lucide-react';
 import LazyImage from './LazyImage';
@@ -75,11 +76,11 @@ export default function MovieRow({ title, items, onSelect, onCategoryClick, onTi
 
   return (
     <div ref={containerRef} className={`${isModal ? 'mb-4' : 'mb-6 md:mb-10'} relative group/row min-h-[180px]`}>
-      <h3 
-        onClick={() => {
+      <h3
+        {...((onTitleClick || !isModal) ? cardAction(() => {
           if (onTitleClick) onTitleClick();
-          else if (!isModal) onCategoryClick({title, items, icon});
-        }}
+          else onCategoryClick({title, items, icon});
+        }, false) : {})}
         className={`${isModal ? 'text-base md:text-xl px-2' : 'text-lg md:text-2xl px-4 md:px-12'} font-bold text-gray-100 mb-0 md:mb-1 flex items-center gap-2 ${(!isModal || onTitleClick) ? 'hover:text-[#e5a00d] cursor-pointer' : ''} transition-colors w-max`}
       >
         {icon && <span className="text-[#e5a00d] mr-1">{icon}</span>}
@@ -90,24 +91,24 @@ export default function MovieRow({ title, items, onSelect, onCategoryClick, onTi
       {(isVisible || eager || typeof IntersectionObserver === 'undefined') ? (
         <>
           {showArrows && (
-            <button onClick={() => scroll('left')} className="absolute left-0 top-[50%] -translate-y-1/2 z-20 bg-black/80 hover:bg-[#e5a00d] text-white p-2 md:p-4 rounded-r-xl opacity-0 group-hover/row:opacity-100 transition-all hidden md:block backdrop-blur-md border-r border-y border-white/10">
+            <button aria-label={t.volver + ': ' + title} onClick={() => scroll('left')} className="absolute left-0 top-[50%] -translate-y-1/2 z-20 bg-black/80 hover:bg-[#e5a00d] text-white p-2 md:p-4 rounded-r-xl opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 transition-all hidden md:block backdrop-blur-md border-r border-y border-white/10">
               <ChevronLeft size={28} />
             </button>
           )}
           
           {showArrows && (
-            <button onClick={() => scroll('right')} className="absolute right-0 top-[50%] -translate-y-1/2 z-20 bg-black/80 hover:bg-[#e5a00d] text-white p-2 md:p-4 rounded-l-xl opacity-0 group-hover/row:opacity-100 transition-all hidden md:block backdrop-blur-md border-l border-y border-white/10">
+            <button aria-label={t.cargar_mas + ': ' + title} onClick={() => scroll('right')} className="absolute right-0 top-[50%] -translate-y-1/2 z-20 bg-black/80 hover:bg-[#e5a00d] text-white p-2 md:p-4 rounded-l-xl opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 transition-all hidden md:block backdrop-blur-md border-l border-y border-white/10">
               <ChevronRight size={28} />
             </button>
           )}
 
           <div ref={rowRef} className={`flex overflow-x-auto gap-3 md:gap-6 pt-3 md:pt-6 ${isModal ? 'px-2 pb-2 scroll-pl-2' : 'px-4 md:px-12 pb-4 md:pb-6 scroll-pl-4 md:scroll-pl-12'} scrollbar-hide snap-x`} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
             {displayItems.map((item) => (
-              <div key={item.id} className={`snap-start shrink-0 ${cardWidthClasses} relative cursor-pointer group transition-all duration-300 flex flex-col`} onClick={() => onSelect(item)}>
+              <div key={item.id} className={`snap-start shrink-0 ${cardWidthClasses} relative cursor-pointer group transition-all duration-300 flex flex-col`} {...cardAction(() => onSelect(item))}>
                 <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg border border-white/5 bg-neutral-900 shadow-lg group-hover:scale-105 group-hover:border-[#e5a00d]/50 transition-all duration-300">
                   <LazyImage src={item.image} alt={item.displayTitle || item.title} className="w-full h-full object-cover group-hover:opacity-40" eager={eager} />
                   
-                  <div className="absolute inset-0 p-2 md:p-4 flex flex-col justify-end opacity-0 group-hover:opacity-100 transition-opacity duration-300 bg-gradient-to-t from-black via-transparent to-transparent">
+                  <div className="absolute inset-0 p-2 md:p-4 flex flex-col justify-end opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 bg-gradient-to-t from-black via-transparent to-transparent">
                      <div className="flex flex-col gap-1 md:gap-2 translate-y-4 group-hover:translate-y-0 transition-transform duration-300">
                         <div className="flex items-center gap-1 flex-wrap">
                             {!item.isSaga && (
@@ -133,7 +134,7 @@ export default function MovieRow({ title, items, onSelect, onCategoryClick, onTi
             {hasMore && (
               <div 
                 className={`snap-start shrink-0 ${cardWidthClasses} relative cursor-pointer group transition-all duration-300 flex flex-col`} 
-                onClick={() => onCategoryClick({title, items, icon})}
+                {...cardAction(() => onCategoryClick({title, items, icon}))}
               >
                 <div className="relative aspect-[2/3] w-full rounded-lg border border-white/10 bg-neutral-900/40 hover:bg-neutral-800 transition-all duration-300 flex flex-col items-center justify-center gap-2 md:gap-3 text-gray-400 hover:text-[#e5a00d] shadow-lg">
                    <div className="p-3 md:p-4 rounded-full bg-black/40 group-hover:scale-110 transition-transform">
